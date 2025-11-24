@@ -14,6 +14,8 @@ from .examples import (
     basic_tracing_example,
     nested_spans_example,
     run_instrumentation_example,
+    run_span_attributes_example,
+    run_nested_span_attributes_example,
 )
 
 __all__ = [
@@ -21,4 +23,6 @@ __all__ = [
     "basic_tracing_example",
     "nested_spans_example", 
     "run_instrumentation_example",
+    "run_span_attributes_example",
+    "run_nested_span_attributes_example",
 ]

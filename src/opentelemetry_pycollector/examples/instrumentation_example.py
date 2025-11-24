@@ -1,79 +1,47 @@
 """示例三：使用 Instrument 代理函数进行采集."""
 
 import time
-from typing import Any, Callable
-from functools import wraps
+import secrets
+from typing import Optional
 
-from opentelemetry import trace
-from opentelemetry.trace import Status, StatusCode
+# 从 instrumentation 模块导入公共方法
+# 支持相对导入（作为模块运行）和绝对导入（直接运行）
+try:
+    from ..instrumentation.jaeger_instrumentation import instrument_function
+except ImportError:
+    from opentelemetry_pycollector.instrumentation.jaeger_instrumentation import instrument_function
 
-
-def instrument_function(
-    span_name: str = None,
-    record_exception: bool = True,
-    add_attributes: bool = True,
-) -> Callable:
-    """
-    装饰器：为函数添加 OpenTelemetry 追踪功能.
-    
-    Args:
-        span_name: 自定义 span 名称，默认为函数名
-        record_exception: 是否记录异常
-        add_attributes: 是否添加函数参数作为属性
-    
-    Returns:
-        装饰后的函数
-    """
-    def decorator(func: Callable) -> Callable:
-        @wraps(func)
-        def wrapper(*args, **kwargs) -> Any:
-            tracer = trace.get_tracer(__name__)
-            name = span_name or func.__name__
-            
-            with tracer.start_as_current_span(name) as span:
-                # 添加函数元数据作为属性
-                if add_attributes:
-                    span.set_attribute("function.name", func.__name__)
-                    span.set_attribute("function.module", func.__module__)
-                    span.set_attribute("function.args_count", len(args))
-                    span.set_attribute("function.kwargs_count", len(kwargs))
-                
-                try:
-                    # 执行函数
-                    result = func(*args, **kwargs)
-                    
-                    # 记录成功状态
-                    span.set_status(Status(StatusCode.OK))
-                    
-                    # 添加返回值信息
-                    if result is not None:
-                        span.set_attribute("function.return_type", type(result).__name__)
-                    
-                    return result
-                    
-                except Exception as e:
-                    # 记录异常
-                    if record_exception:
-                        span.record_exception(e)
-                        span.set_status(
-                            Status(
-                                StatusCode.ERROR,
-                                f"Function {func.__name__} failed: {str(e)}"
-                            )
-                        )
-                    raise
-        
-        return wrapper
-    return decorator
-
+# 导入 OpenTelemetry trace 模块以获取当前 span
+try:
+    from opentelemetry import trace
+except ImportError:
+    trace = None
 
 # 示例函数，使用装饰器进行追踪
+# 注意：可以直接使用 instrument_function，这里使用 jaeger_instrument 作为示例
 @instrument_function(span_name="calculate_fibonacci")
 def fibonacci(n: int) -> int:
     """计算斐波那契数列 - 用于演示装饰器追踪."""
+    # 获取当前 span 并添加 attribute
+    if trace:
+        span = trace.get_current_span()
+        if span and span.is_recording():
+            # 添加输入参数作为 attribute
+            span.set_attribute("fibonacci.input", n)
+            span.set_attribute("fibonacci.is_base_case", n <= 1)
+    
     if n <= 1:
-        return n
-    return fibonacci(n - 1) + fibonacci(n - 2)
+        result = n
+    else:
+        result = fibonacci(n - 1) + fibonacci(n - 2)
+    
+    # 添加计算结果作为 attribute
+    if trace:
+        span = trace.get_current_span()
+        if span and span.is_recording():
+            span.set_attribute("fibonacci.result", result)
+    
+    return result
 
 
 @instrument_function(add_attributes=True)
@@ -87,6 +55,36 @@ def simulate_work(duration: float = 1.0) -> str:
 def simulate_error() -> None:
     """模拟错误 - 用于演示异常追踪."""
     raise ValueError("This is a simulated error for tracing demonstration")
+
+
+# 示例：使用 tracer_name 参数
+@instrument_function(tracer_name="custom-tracer", span_name="custom_operation")
+def custom_operation(value: int) -> int:
+    """使用自定义 tracer 的示例函数."""
+    return value * 2
+
+
+# 示例：使用 trace_id 参数，确保多个函数在同一个 trace 下
+# 注意：trace_id 应该是 32 个字符的 16 进制字符串（128位）
+# 生成一个随机的 trace_id（32个字符的16进制字符串）
+SHARED_TRACE_ID = secrets.token_hex(16)  # 生成 32 个字符的随机 trace_id
+
+@instrument_function(trace_id=SHARED_TRACE_ID, span_name="shared_trace_operation_a")
+def shared_trace_operation_a(x: int) -> int:
+    """在共享 trace 下的操作 A."""
+    return x + 10
+
+
+@instrument_function(trace_id=SHARED_TRACE_ID, span_name="shared_trace_operation_b")
+def shared_trace_operation_b(x: int) -> int:
+    """在共享 trace 下的操作 B."""
+    return x * 2
+
+
+@instrument_function(trace_id=SHARED_TRACE_ID, tracer_name="shared-tracer", span_name="shared_trace_operation_c")
+def shared_trace_operation_c(x: int) -> int:
+    """在共享 trace 下的操作 C，同时使用自定义 tracer."""
+    return x - 5
 
 
 def run_instrumentation_example() -> None:
@@ -107,7 +105,23 @@ def run_instrumentation_example() -> None:
     except ValueError as e:
         print(f"捕获到预期异常: {e}")
     
-    print("示例三完成！")
+    print("\n--- 使用 tracer_name 参数 ---")
+    # 使用自定义 tracer
+    custom_result = custom_operation(42)
+    print(f"custom_operation(42) = {custom_result}")
+    
+    print("\n--- 使用 trace_id 参数（共享 trace） ---")
+    # 这些函数都会在同一个 trace 下执行
+    result_a = shared_trace_operation_a(10)
+    result_b = shared_trace_operation_b(20)
+    result_c = shared_trace_operation_c(30)
+    print(f"shared_trace_operation_a(10) = {result_a}")
+    print(f"shared_trace_operation_b(20) = {result_b}")
+    print(f"shared_trace_operation_c(30) = {result_c}")
+    print(f"共享 trace_id: {SHARED_TRACE_ID}")
+    print("提示：在 Jaeger UI 中查看，这些操作应该在同一个 trace 下")
+    
+    print("\n示例三完成！")
 
 
 if __name__ == "__main__":
